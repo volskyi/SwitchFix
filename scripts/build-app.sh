@@ -112,6 +112,15 @@ if [ -d "$PRODUCTS_DIR/SwitchFix_Dictionary.bundle" ]; then
     echo "Copied compiled dictionary binaries and removed text fallbacks."
 fi
 
+# The UI module's Bundle.module accessor traps if SwitchFix_UI.bundle is not
+# inside Contents/Resources; Swift 6.4 dropped the build-directory fallback.
+if [ -d "$PRODUCTS_DIR/SwitchFix_UI.bundle" ]; then
+    cp -R "$PRODUCTS_DIR/SwitchFix_UI.bundle" "$APP_BUNDLE/Contents/Resources/"
+else
+    echo "Error: SwitchFix_UI.bundle not found in $PRODUCTS_DIR" >&2
+    exit 1
+fi
+
 # Copy flag images to Contents/Resources/ (StatusBarController loads them from Bundle.main).
 for flag in ukraine-flag-icon united-states-flag-icon russia-flag-icon spain-country-flag-icon; do
     src="$PRODUCTS_DIR/SwitchFix_UI.bundle/${flag}.png"
