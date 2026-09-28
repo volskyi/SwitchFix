@@ -235,6 +235,15 @@ public class StatusBarController: NSObject, NSMenuDelegate {
         appFilterMenuItem.target = self
         menu.addItem(appFilterMenuItem)
 
+        let rememberLayoutItem = NSMenuItem(
+            title: "Remember Layout per App",
+            action: #selector(toggleRememberLayoutPerApp(_:)),
+            keyEquivalent: ""
+        )
+        rememberLayoutItem.target = self
+        rememberLayoutItem.state = prefs.rememberLayoutPerApp ? .on : .off
+        menu.addItem(rememberLayoutItem)
+
         menu.addItem(NSMenuItem.separator())
 
         // Installed layouts submenu
@@ -303,6 +312,12 @@ public class StatusBarController: NSObject, NSMenuDelegate {
         prefs.launchAtLogin = !prefs.launchAtLogin
         // The sender state will update in menuWillOpen, but we can update it immediately too for feedback
         sender.state = prefs.launchAtLogin ? .on : .off
+    }
+
+    @objc private func toggleRememberLayoutPerApp(_ sender: NSMenuItem) {
+        let prefs = PreferencesManager.shared
+        prefs.rememberLayoutPerApp = !prefs.rememberLayoutPerApp
+        sender.state = prefs.rememberLayoutPerApp ? .on : .off
     }
 
     @objc private func quit() {

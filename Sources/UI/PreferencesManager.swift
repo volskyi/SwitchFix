@@ -22,6 +22,7 @@ public class PreferencesManager {
         static let hotkeyModifiers = "SwitchFix_hotkeyModifiers"
         static let revertHotkeyKeyCode = "SwitchFix_revertHotkeyKeyCode"
         static let revertHotkeyModifiers = "SwitchFix_revertHotkeyModifiers"
+        static let rememberLayoutPerApp = "SwitchFix_rememberLayoutPerApp"
     }
 
     public var isEnabled: Bool {
@@ -29,6 +30,18 @@ public class PreferencesManager {
         set {
             guard newValue != isEnabled else { return }
             defaults.set(newValue, forKey: Keys.isEnabled)
+            NotificationCenter.default.post(name: .preferencesDidChange, object: nil)
+        }
+    }
+
+    /// Restore each app's last-used layout when it becomes active. Replaces
+    /// macOS's "Automatically switch to a document's input source", which
+    /// intermittently reverts a manual layout switch a few milliseconds later.
+    public var rememberLayoutPerApp: Bool {
+        get { defaults.object(forKey: Keys.rememberLayoutPerApp) as? Bool ?? true }
+        set {
+            guard newValue != rememberLayoutPerApp else { return }
+            defaults.set(newValue, forKey: Keys.rememberLayoutPerApp)
             NotificationCenter.default.post(name: .preferencesDidChange, object: nil)
         }
     }

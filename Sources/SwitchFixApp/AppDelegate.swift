@@ -15,6 +15,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var readyLayouts: Set<Layout> = []
     private var previousLayout: Layout = .english
     private var previousInputSourceID = "unknown"
+    private var frontmostBundleID: String?
+    /// Last layout seen while each app was frontmost, keyed by bundle ID. Covers
+    /// manual switches and SwitchFix's own corrections alike.
+    private var layoutByApp: [String: Layout] = [:]
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         SwitchFixLog.app.notice("launched, pid=\(ProcessInfo.processInfo.processIdentifier)")
@@ -30,6 +34,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         previousInputSourceID = inputSourceManager.currentInputSourceID()
 
         let frontmostApplication = NSWorkspace.shared.frontmostApplication
+        frontmostBundleID = frontmostApplication?.bundleIdentifier
         let initialPID = frontmostApplication?.processIdentifier ?? 0
         let initialAllowed = frontmostApplication?.bundleIdentifier.map {
             !AppFilter.shared.isBlacklisted($0)
@@ -182,6 +187,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
               let state = captureState else {
             return
         }
+        frontmostBundleID = application.bundleIdentifier
         inputSourceManager.refreshCurrentInputSource()
         keyboardMonitor?.refreshInputTranslations()
         let layout = inputSourceManager.currentLayout()
@@ -204,6 +210,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         SwitchFixLog.app.notice(
             "frontmost changed pid=\(context.frontmostPID) bundle=\(application.bundleIdentifier ?? "nil") allowed=\(allowed) layout=\(layout.rawValue)"
         )
+        restoreRememberedLayout(for: application.bundleIdentifier, current: layout)
+    }
+
+    private func restoreRememberedLayout(for bundleID: String?, current: Layout) {
+        guard PreferencesManager.shared.rememberLayoutPerApp, let bundleID else { return }
+        guard let remembered = layoutByApp[bundleID] else {
+            layoutByApp[bundleID] = current
+            return
+        }
+        guard remembered != current else { return }
+        SwitchFixLog.app.notice("restoring layout \(remembered.rawValue) for \(bundleID)")
+        // Goes through the generated-selection path, so the resulting
+        // notification is not mistaken for a manual switch.
+        inputSourceManager.switchTo(remembered)
     }
 
     @objc private func selectedInputSourceChanged() {
@@ -217,6 +237,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let expectedGeneratedSelection = inputSourceManager.consumeExpectedSelection(sourceID: newSourceID)
         previousLayout = newLayout
         previousInputSourceID = newSourceID
+        if let bundleID = frontmostBundleID {
+            layoutByApp[bundleID] = newLayout
+        }
 
         let current = state.snapshot().context
         guard oldSourceID != newSourceID || oldLayout != newLayout else { return }
