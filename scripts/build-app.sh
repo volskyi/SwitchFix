@@ -35,17 +35,13 @@ echo "Building $APP_NAME in release mode..."
 cd "$PROJECT_DIR"
 swift build -c release
 
-# Determine the build products directory
-ARCH=$(uname -m)
-if [ "$ARCH" = "arm64" ]; then
-    PRODUCTS_DIR="$BUILD_DIR/arm64-apple-macosx/release"
-else
-    PRODUCTS_DIR="$BUILD_DIR/x86_64-apple-macosx/release"
-fi
-
-# Fallback: check which directory exists
-if [ ! -d "$PRODUCTS_DIR" ]; then
-    PRODUCTS_DIR="$BUILD_DIR/release"
+# Ask SwiftPM where it put the products: Swift 6.4+ builds into
+# .build/out/Products/Release, older toolchains into .build/<triple>/release.
+# Guessing the path silently packaged a stale binary left from an older toolchain.
+PRODUCTS_DIR="$(swift build -c release --show-bin-path)"
+if [ ! -x "$PRODUCTS_DIR/SwitchFixApp" ]; then
+    echo "Error: SwitchFixApp not found in $PRODUCTS_DIR" >&2
+    exit 1
 fi
 
 echo "Products directory: $PRODUCTS_DIR"
@@ -101,6 +97,10 @@ if [ -d "$PRODUCTS_DIR/SwitchFix_Dictionary.bundle" ]; then
     echo "Copied dictionary bundle to Contents/Resources/."
 
     DICT_BUNDLE="$APP_BUNDLE/Contents/Resources/SwitchFix_Dictionary.bundle"
+    # Newer SwiftPM emits a macOS-style bundle with resources under Contents/Resources.
+    if [ -d "$DICT_BUNDLE/Contents/Resources" ]; then
+        DICT_BUNDLE="$DICT_BUNDLE/Contents/Resources"
+    fi
     for lang in en_US ru_RU uk_UA; do
         BIN_PATH="$PROJECT_DIR/.build/dictionary-bin/${lang}.bin"
         if [ -f "$BIN_PATH" ]; then
@@ -115,6 +115,7 @@ fi
 # Copy flag images to Contents/Resources/ (StatusBarController loads them from Bundle.main).
 for flag in ukraine-flag-icon united-states-flag-icon russia-flag-icon spain-country-flag-icon; do
     src="$PRODUCTS_DIR/SwitchFix_UI.bundle/${flag}.png"
+    [ -f "$src" ] || src="$PRODUCTS_DIR/SwitchFix_UI.bundle/Contents/Resources/${flag}.png"
     if [ -f "$src" ]; then
         cp "$src" "$APP_BUNDLE/Contents/Resources/${flag}.png"
     fi

@@ -385,6 +385,12 @@ public final class InputEngine {
             cancelReason = "correction-disallowed"
         } else if result.originalWord.count > 64 {
             cancelReason = "word-too-long"
+        } else if request.boundary.contains("\n") {
+            // Return has already acted by the time we see it: a chat sent the
+            // message, a terminal ran or split the line. Replaying it as a
+            // synthetic "\n" re-sends in chats and is read as a control key
+            // (Ctrl+A) by terminals such as Ghostty, mangling the line.
+            cancelReason = "newline-boundary"
         }
         guard cancelReason == nil else {
             logger.debug("correction cancelled reason=\(cancelReason!) word='\(result.originalWord)'")
