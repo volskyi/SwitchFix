@@ -38,6 +38,16 @@ public final class InputSourceManager {
 
     private init() {
         refreshInstalledSources()
+        // TIS only enumerates installed sources at startup otherwise; without this,
+        // enabling/disabling a layout in System Settings (or via a script) never
+        // reaches SwitchFix's own layout list/menu until the app is relaunched.
+        DistributedNotificationCenter.default().addObserver(
+            forName: NSNotification.Name(kTISNotifyEnabledKeyboardInputSourcesChanged as String),
+            object: nil,
+            queue: nil
+        ) { [weak self] _ in
+            self?.refreshInstalledSources()
+        }
     }
 
     /// Refresh source discovery away from the input and correction hot paths.

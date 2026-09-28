@@ -368,9 +368,38 @@ public final class TextCorrector {
         return events
     }
 
+    // Left/right virtual key codes for Command, Option, Control, Shift.
+    private static let modifierKeyCodesToRelease: [UInt16] = [55, 54, 58, 61, 59, 62, 56, 60]
+
     private func post(_ events: [CGEvent], targetPID: pid_t) {
+        releaseStuckModifiers()
         for event in events {
             event.postToPid(targetPID)
+        }
+    }
+
+    /// Some apps (notably terminal emulators like Ghostty) don't trust a
+    /// synthetic event's own `flags` field — they read `CGEventSource`'s live,
+    /// system-wide HID modifier state instead. If the user's own
+    /// Cmd/Option/Control/Shift is still physically down when we fire (e.g.
+    /// right after their Cmd+V, or a layout-switch chord), our backspace reads
+    /// as e.g. Ctrl+A / Cmd+Delete no matter what we set on our own event.
+    ///
+    /// `postToPid` delivers straight to one process's queue and does not touch
+    /// that global HID state, so a release posted that way only ever fixes
+    /// apps that track modifiers per-event — it did nothing for apps that poll
+    /// the live state. Posting through the normal session tap (`.post(tap:)`)
+    /// updates the actual state, the same as a real key-up would.
+    private func releaseStuckModifiers() {
+        let relevant: CGEventFlags = [.maskCommand, .maskAlternate, .maskControl, .maskShift]
+        guard !CGEventSource.flagsState(.combinedSessionState).intersection(relevant).isEmpty else { return }
+        for keyCode in Self.modifierKeyCodesToRelease {
+            guard let event = CGEvent(keyboardEventSource: eventSource, virtualKey: keyCode, keyDown: false) else {
+                continue
+            }
+            event.flags = []
+            event.setIntegerValueField(.eventSourceUserData, value: switchFixEventMarker)
+            event.post(tap: .cgSessionEventTap)
         }
     }
 
@@ -378,6 +407,12 @@ public final class TextCorrector {
         guard let event = CGEvent(keyboardEventSource: eventSource, virtualKey: keyCode, keyDown: keyDown) else {
             return nil
         }
+        // CGEvent(keyboardEventSource:...) inherits whatever modifier keys are
+        // physically held at creation time (e.g. a lingering Cmd from the user's
+        // own Cmd+V that triggered this correction). Left alone, a synthetic
+        // Delete event turns into Cmd+Delete (delete-to-line-start) instead of a
+        // single backspace, wiping the whole line instead of one word.
+        event.flags = []
         event.setIntegerValueField(.eventSourceUserData, value: switchFixEventMarker)
         return event
     }
