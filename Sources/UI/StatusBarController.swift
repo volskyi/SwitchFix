@@ -244,6 +244,15 @@ public class StatusBarController: NSObject, NSMenuDelegate {
         rememberLayoutItem.state = prefs.rememberLayoutPerApp ? .on : .off
         menu.addItem(rememberLayoutItem)
 
+        let englishInSpotlightItem = NSMenuItem(
+            title: "English in Spotlight",
+            action: #selector(toggleEnglishInSpotlight(_:)),
+            keyEquivalent: ""
+        )
+        englishInSpotlightItem.target = self
+        englishInSpotlightItem.state = prefs.englishInSpotlight ? .on : .off
+        menu.addItem(englishInSpotlightItem)
+
         menu.addItem(NSMenuItem.separator())
 
         // Installed layouts submenu
@@ -318,6 +327,12 @@ public class StatusBarController: NSObject, NSMenuDelegate {
         let prefs = PreferencesManager.shared
         prefs.rememberLayoutPerApp = !prefs.rememberLayoutPerApp
         sender.state = prefs.rememberLayoutPerApp ? .on : .off
+    }
+
+    @objc private func toggleEnglishInSpotlight(_ sender: NSMenuItem) {
+        let prefs = PreferencesManager.shared
+        prefs.englishInSpotlight = !prefs.englishInSpotlight
+        sender.state = prefs.englishInSpotlight ? .on : .off
     }
 
     @objc private func quit() {

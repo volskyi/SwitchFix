@@ -8,6 +8,22 @@ import Utils
 public final class KeyboardMonitor {
     public var onInput: ((CapturedInput) -> Void)?
 
+    /// Keys AppDelegate reacts to outside the correction pipeline. Delivered on
+    /// the main queue.
+    public enum ShortcutEvent: Equatable {
+        case spotlight
+        case escape
+        case returnKey
+        case mouseDown
+    }
+
+    public var onShortcut: ((ShortcutEvent) -> Void)?
+    private let spotlightShortcut = OSAllocatedUnfairLock<SpotlightShortcut?>(initialState: nil)
+
+    public func setSpotlightShortcut(_ shortcut: SpotlightShortcut?) {
+        spotlightShortcut.withLock { $0 = shortcut }
+    }
+
     private struct TapLifecycle {
         var tap: CFMachPort?
         var source: CFRunLoopSource?
@@ -267,6 +283,7 @@ public final class KeyboardMonitor {
 
         let keyCode = UInt16(truncatingIfNeeded: event.getIntegerValueField(.keyboardEventKeycode))
         let flags = event.flags
+        reportShortcut(type: type, event: event, keyCode: keyCode, flags: flags)
         guard let kind = classify(type: type, event: event, keyCode: keyCode, flags: flags) else {
             return
         }
@@ -293,6 +310,35 @@ public final class KeyboardMonitor {
             callbackDurationNanoseconds: duration
         )
         diagnosticRingIndex = (diagnosticRingIndex + 1) % diagnosticRing.count
+    }
+
+    private func reportShortcut(type: CGEventType, event: CGEvent, keyCode: UInt16, flags: CGEventFlags) {
+        guard let onShortcut else { return }
+        let shortcut: ShortcutEvent
+        switch type {
+        case .leftMouseDown, .rightMouseDown, .otherMouseDown:
+            shortcut = .mouseDown
+        case .keyDown:
+            guard event.getIntegerValueField(.keyboardEventAutorepeat) == 0 else { return }
+            if let spotlight = spotlightShortcut.withLock({ $0 }),
+               isMatchingHotkey(
+                keyCode: keyCode,
+                flags: flags,
+                configuredKeyCode: spotlight.keyCode,
+                configuredModifiers: spotlight.modifiers
+               ) {
+                shortcut = .spotlight
+            } else if keyCode == KeyboardMonitor.escapeKeyCode {
+                shortcut = .escape
+            } else if keyCode == KeyboardMonitor.returnKeyCode || keyCode == 76 {
+                shortcut = .returnKey
+            } else {
+                return
+            }
+        default:
+            return
+        }
+        DispatchQueue.main.async { onShortcut(shortcut) }
     }
 
     private func classify(

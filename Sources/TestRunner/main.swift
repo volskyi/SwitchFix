@@ -800,6 +800,62 @@ runSuite("Synthetic: EN → UK coverage") {
 // Performance
 // =============================================================================
 
+runSuite("LayoutRevertGuard: re-applies a switch the system undoes") {
+    let ms: UInt64 = 1_000_000
+    var guardState = LayoutRevertGuard()
+    // Manual UK -> EN, system flips back 25 ms later in the same app.
+    assertEqual(guardState.observe(fromSourceID: "uk", toSourceID: "abc", toLayout: .english,
+                                   bundleID: "app", now: 1_000 * ms, ownReassert: false, secureInput: false), .accept)
+    assertEqual(guardState.observe(fromSourceID: "abc", toSourceID: "uk", toLayout: .ukrainian,
+                                   bundleID: "app", now: 1_025 * ms, ownReassert: false, secureInput: false),
+                .reassert(.english))
+    // SwitchFix's own re-selection and any further bounce are accepted: no ping-pong.
+    assertEqual(guardState.observe(fromSourceID: "uk", toSourceID: "abc", toLayout: .english,
+                                   bundleID: "app", now: 1_030 * ms, ownReassert: true, secureInput: false), .accept)
+    assertEqual(guardState.observe(fromSourceID: "abc", toSourceID: "uk", toLayout: .ukrainian,
+                                   bundleID: "app", now: 1_050 * ms, ownReassert: false, secureInput: false), .accept)
+}
+
+runSuite("LayoutRevertGuard: leaves deliberate switches alone") {
+    let ms: UInt64 = 1_000_000
+    var slow = LayoutRevertGuard()
+    _ = slow.observe(fromSourceID: "uk", toSourceID: "abc", toLayout: .english,
+                     bundleID: "app", now: 0, ownReassert: false, secureInput: false)
+    assertEqual(slow.observe(fromSourceID: "abc", toSourceID: "uk", toLayout: .ukrainian,
+                             bundleID: "app", now: 400 * ms, ownReassert: false, secureInput: false), .accept,
+                "switching back after 400 ms is the user's choice")
+
+    var otherApp = LayoutRevertGuard()
+    _ = otherApp.observe(fromSourceID: "uk", toSourceID: "abc", toLayout: .english,
+                         bundleID: "a", now: 0, ownReassert: false, secureInput: false)
+    assertEqual(otherApp.observe(fromSourceID: "abc", toSourceID: "uk", toLayout: .ukrainian,
+                                 bundleID: "b", now: 20 * ms, ownReassert: false, secureInput: false), .accept)
+
+    var secure = LayoutRevertGuard()
+    _ = secure.observe(fromSourceID: "uk", toSourceID: "abc", toLayout: .english,
+                       bundleID: "app", now: 0, ownReassert: false, secureInput: false)
+    assertEqual(secure.observe(fromSourceID: "abc", toSourceID: "uk", toLayout: .ukrainian,
+                               bundleID: "app", now: 20 * ms, ownReassert: false, secureInput: true), .accept,
+                "secure input forces its own source; do not fight it")
+
+    var reset = LayoutRevertGuard()
+    _ = reset.observe(fromSourceID: "uk", toSourceID: "abc", toLayout: .english,
+                      bundleID: "app", now: 0, ownReassert: false, secureInput: false)
+    reset.reset()
+    assertEqual(reset.observe(fromSourceID: "abc", toSourceID: "uk", toLayout: .ukrainian,
+                              bundleID: "app", now: 20 * ms, ownReassert: false, secureInput: false), .accept)
+}
+
+runSuite("SpotlightShortcut: parses symbolic hotkey 64") {
+    assertEqual(SpotlightShortcut.parse(nil), SpotlightShortcut.defaultShortcut, "absent means default Cmd+Space")
+    assert(SpotlightShortcut.parse(["enabled": false]) == nil, "disabled shortcut")
+    let custom: [String: Any] = [
+        "enabled": true,
+        "value": ["parameters": [32, 49, 786432], "type": "standard"],
+    ]
+    assertEqual(SpotlightShortcut.parse(custom), SpotlightShortcut(keyCode: 49, modifiers: 786432))
+}
+
 runDictionaryPerformanceSuites()
 
 // =============================================================================

@@ -23,6 +23,7 @@ public class PreferencesManager {
         static let revertHotkeyKeyCode = "SwitchFix_revertHotkeyKeyCode"
         static let revertHotkeyModifiers = "SwitchFix_revertHotkeyModifiers"
         static let rememberLayoutPerApp = "SwitchFix_rememberLayoutPerApp"
+        static let englishInSpotlight = "SwitchFix_englishInSpotlight"
     }
 
     public var isEnabled: Bool {
@@ -42,6 +43,17 @@ public class PreferencesManager {
         set {
             guard newValue != rememberLayoutPerApp else { return }
             defaults.set(newValue, forKey: Keys.rememberLayoutPerApp)
+            NotificationCenter.default.post(name: .preferencesDidChange, object: nil)
+        }
+    }
+
+    /// Switch to English when the Spotlight shortcut is pressed, and put the
+    /// previous layout back when Spotlight is dismissed with Esc or Return.
+    public var englishInSpotlight: Bool {
+        get { defaults.object(forKey: Keys.englishInSpotlight) as? Bool ?? true }
+        set {
+            guard newValue != englishInSpotlight else { return }
+            defaults.set(newValue, forKey: Keys.englishInSpotlight)
             NotificationCenter.default.post(name: .preferencesDidChange, object: nil)
         }
     }

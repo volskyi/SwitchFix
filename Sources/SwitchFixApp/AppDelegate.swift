@@ -19,6 +19,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Last layout seen while each app was frontmost, keyed by bundle ID. Covers
     /// manual switches and SwitchFix's own corrections alike.
     private var layoutByApp: [String: Layout] = [:]
+    private var revertGuard = LayoutRevertGuard()
+    /// Set while SwitchFix re-applies a layout the system just reverted, so the
+    /// resulting notification is not taken for a new intent.
+    private var reassertInFlight = false
+
+    private struct LauncherSession {
+        let previousLayout: Layout
+        let bundleID: String?
+        let startedAt: Date
+    }
+
+    /// Open while the Spotlight panel is up after SwitchFix forced English.
+    private var launcherSession: LauncherSession?
+    /// Cmd+Space opens Spotlight before macOS 27 and the Siri AI panel from 27 on.
+    private static let launcherBundleIDs: Set<String> = ["com.apple.Spotlight", "com.apple.campo"]
+    private static let launcherSessionLifetime: TimeInterval = 600
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         SwitchFixLog.app.notice("launched, pid=\(ProcessInfo.processInfo.processIdentifier)")
@@ -138,6 +154,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         monitor.onInput = { [weak engine] input in
             engine?.enqueue(input)
         }
+        monitor.setSpotlightShortcut(SpotlightShortcut.current())
+        monitor.onShortcut = { [weak self] shortcut in
+            self?.handleShortcut(shortcut)
+        }
         keyboardMonitor = monitor
 
         guard monitor.start() else {
@@ -188,6 +208,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
         frontmostBundleID = application.bundleIdentifier
+        launcherSession = nil
+        revertGuard.reset()
         inputSourceManager.refreshCurrentInputSource()
         keyboardMonitor?.refreshInputTranslations()
         let layout = inputSourceManager.currentLayout()
@@ -237,7 +259,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let expectedGeneratedSelection = inputSourceManager.consumeExpectedSelection(sourceID: newSourceID)
         previousLayout = newLayout
         previousInputSourceID = newSourceID
-        if let bundleID = frontmostBundleID {
+        // While Spotlight is up the forced English belongs to Spotlight, not
+        // to the app underneath it.
+        if let bundleID = frontmostBundleID, launcherSession == nil {
             layoutByApp[bundleID] = newLayout
         }
 
@@ -246,6 +270,39 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         SwitchFixLog.app.notice(
             "layout changed old=\(oldLayout.rawValue) new=\(newLayout.rawValue) generated=\(expectedGeneratedSelection)"
         )
+
+        let ownReassert = expectedGeneratedSelection && reassertInFlight
+        if ownReassert { reassertInFlight = false }
+        let decision = revertGuard.observe(
+            fromSourceID: oldSourceID,
+            toSourceID: newSourceID,
+            toLayout: newLayout,
+            bundleID: frontmostBundleID,
+            now: DispatchTime.now().uptimeNanoseconds,
+            ownReassert: ownReassert,
+            secureInput: IsSecureEventInputEnabled()
+        )
+        if case .reassert(let intended) = decision {
+            SwitchFixLog.app.notice(
+                "system reverted layout to \(newLayout.rawValue) right after a switch, re-selecting \(intended.rawValue)"
+            )
+            // The revert is not the user's doing: keep the buffered word as is
+            // instead of converting it as handleLayoutChange would.
+            let context = state.replaceContext(
+                frontmostPID: current.frontmostPID,
+                appAllowed: current.appAllowed,
+                layout: newLayout,
+                inputSourceID: newSourceID,
+                secureFocus: current.secureFocus
+            )
+            inputEngine?.handleGeneratedLayoutContext(context)
+            reassertInFlight = true
+            if !inputSourceManager.switchTo(intended) {
+                reassertInFlight = false
+            }
+            updateDetectionConfiguration(allowedLayouts: readyLayouts)
+            return
+        }
         let context = state.replaceContext(
             frontmostPID: current.frontmostPID,
             appAllowed: current.appAllowed,
@@ -270,6 +327,82 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             )
         }
         updateDetectionConfiguration(allowedLayouts: readyLayouts)
+    }
+
+    // MARK: - Spotlight
+
+    private func handleShortcut(_ shortcut: KeyboardMonitor.ShortcutEvent) {
+        if let session = launcherSession,
+           Date().timeIntervalSince(session.startedAt) > Self.launcherSessionLifetime {
+            launcherSession = nil
+        }
+        switch shortcut {
+        case .spotlight:
+            if launcherSession != nil, Self.isLauncherPanelVisible() {
+                // This press closes Spotlight.
+                scheduleLauncherCheck()
+            } else {
+                beginLauncherSession()
+            }
+        case .escape, .returnKey, .mouseDown:
+            if launcherSession != nil {
+                scheduleLauncherCheck()
+            }
+        }
+    }
+
+    private func beginLauncherSession() {
+        guard PreferencesManager.shared.englishInSpotlight,
+              inputSourceManager.availableLayouts().contains(.english) else { return }
+        inputSourceManager.refreshCurrentInputSource()
+        let previous = inputSourceManager.currentLayout()
+        launcherSession = LauncherSession(
+            previousLayout: previous,
+            bundleID: frontmostBundleID,
+            startedAt: Date()
+        )
+        guard previous != .english else { return }
+        SwitchFixLog.app.notice("Spotlight opened, switching \(previous.rawValue) -> english")
+        inputSourceManager.switchTo(.english)
+    }
+
+    /// Esc can clear the query without closing the panel, and a click may land
+    /// inside it, so restore only once the panel is actually gone. Its closing
+    /// animation takes about half a second, hence the polling.
+    private func scheduleLauncherCheck(attempt: Int = 0) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
+            guard let self, let session = self.launcherSession else { return }
+            if Self.isLauncherPanelVisible() {
+                if attempt < 10 { self.scheduleLauncherCheck(attempt: attempt + 1) }
+                return
+            }
+            self.launcherSession = nil
+            guard session.bundleID == self.frontmostBundleID else { return }
+            if let bundleID = session.bundleID {
+                self.layoutByApp[bundleID] = session.previousLayout
+            }
+            self.inputSourceManager.refreshCurrentInputSource()
+            guard self.inputSourceManager.currentLayout() != session.previousLayout else { return }
+            SwitchFixLog.app.notice("Spotlight closed, restoring \(session.previousLayout.rawValue)")
+            self.inputSourceManager.switchTo(session.previousLayout)
+        }
+    }
+
+    private static func isLauncherPanelVisible() -> Bool {
+        guard let windows = CGWindowListCopyWindowInfo(
+            [.optionOnScreenOnly, .excludeDesktopElements],
+            kCGNullWindowID
+        ) as? [[String: Any]] else {
+            return false
+        }
+        return windows.contains { window in
+            guard (window[kCGWindowLayer as String] as? Int ?? 0) > 0,
+                  let pid = window[kCGWindowOwnerPID as String] as? pid_t,
+                  let bundleID = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier else {
+                return false
+            }
+            return launcherBundleIDs.contains(bundleID)
+        }
     }
 
     private func generatedLayoutSelectionWillBegin(layout: Layout, sourceID: String) {
@@ -308,6 +441,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         )
         captureState?.updateHotkeys(currentHotkeyConfiguration())
         inputEngine?.updatePreferences(currentPreferencesSnapshot())
+        keyboardMonitor?.setSpotlightShortcut(SpotlightShortcut.current())
+        if !PreferencesManager.shared.englishInSpotlight {
+            launcherSession = nil
+        }
     }
 
     @objc private func appFilterDidUpdate() {
