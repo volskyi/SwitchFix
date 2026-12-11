@@ -183,6 +183,11 @@ public final class InputSourceManager {
         return status == noErr
     }
 
+    /// Source IDs SwitchFix cycles through when the user switches layout.
+    public func switchCycleSourceIDs() -> [String] {
+        state.withLock { value in Layout.allCases.compactMap { value.sourceIDs[$0] } }
+    }
+
     public func availableLayouts() -> [Layout] {
         let available = state.withLock { Set($0.descriptors.keys) }
         return Layout.allCases.filter { available.contains($0) }

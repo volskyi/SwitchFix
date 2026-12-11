@@ -18,6 +18,9 @@ public final class KeyboardMonitor {
     }
 
     public var onShortcut: ((ShortcutEvent) -> Void)?
+    /// Runs on the tap callback before an event reaches the app; set before `start()`.
+    public var layoutSwitcher: LayoutSwitcher?
+    public private(set) var isActiveTap = false
     private let spotlightShortcut = OSAllocatedUnfairLock<SpotlightShortcut?>(initialState: nil)
 
     public func setSpotlightShortcut(_ shortcut: SpotlightShortcut?) {
@@ -164,6 +167,7 @@ public final class KeyboardMonitor {
 
         let eventMask: CGEventMask =
             (1 << CGEventType.keyDown.rawValue) |
+            (1 << CGEventType.keyUp.rawValue) |
             (1 << CGEventType.flagsChanged.rawValue) |
             (1 << CGEventType.leftMouseDown.rawValue) |
             (1 << CGEventType.rightMouseDown.rawValue) |
@@ -243,6 +247,17 @@ public final class KeyboardMonitor {
             if let tap = CGEvent.tapCreate(
                 tap: location,
                 place: .headInsertEventTap,
+                options: .defaultTap,
+                eventsOfInterest: eventMask,
+                callback: KeyboardMonitor.eventTapCallback,
+                userInfo: userInfo
+            ) {
+                isActiveTap = true
+                return (tap, location)
+            }
+            if let tap = CGEvent.tapCreate(
+                tap: location,
+                place: .headInsertEventTap,
                 options: .listenOnly,
                 eventsOfInterest: eventMask,
                 callback: KeyboardMonitor.eventTapCallback,
@@ -272,20 +287,37 @@ public final class KeyboardMonitor {
         }
     }
 
-    private func handle(type: CGEventType, event: CGEvent, startedAt: UInt64) {
+    /// Returns true when the event must be dropped instead of delivered.
+    private func handle(type: CGEventType, event: CGEvent, startedAt: UInt64) -> Bool {
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
             handleTapReset(event: event)
-            return
+            return false
         }
 
         let sourceUserData = event.getIntegerValueField(.eventSourceUserData)
-        guard sourceUserData != switchFixEventMarker else { return }
+        guard sourceUserData != switchFixEventMarker else { return false }
 
         let keyCode = UInt16(truncatingIfNeeded: event.getIntegerValueField(.keyboardEventKeycode))
         let flags = event.flags
+        var swallow = false
+        switch type {
+        case .keyDown:
+            swallow = layoutSwitcher?.keyDown(
+                keyCode: keyCode,
+                flags: flags,
+                isAutorepeat: event.getIntegerValueField(.keyboardEventAutorepeat) != 0
+            ) ?? false
+        case .keyUp:
+            swallow = layoutSwitcher?.keyUp(keyCode: keyCode) ?? false
+        case .flagsChanged:
+            swallow = layoutSwitcher?.flagsChanged(keyCode: keyCode, flags: flags) ?? false
+        default:
+            break
+        }
+        if swallow { return true }
         reportShortcut(type: type, event: event, keyCode: keyCode, flags: flags)
         guard let kind = classify(type: type, event: event, keyCode: keyCode, flags: flags) else {
-            return
+            return false
         }
 
         let input = captureState.capture(
@@ -310,6 +342,7 @@ public final class KeyboardMonitor {
             callbackDurationNanoseconds: duration
         )
         diagnosticRingIndex = (diagnosticRingIndex + 1) % diagnosticRing.count
+        return false
     }
 
     private func reportShortcut(type: CGEventType, event: CGEvent, keyCode: UInt16, flags: CGEventFlags) {
@@ -493,7 +526,7 @@ public final class KeyboardMonitor {
         guard let userInfo else { return Unmanaged.passUnretained(event) }
         let startedAt = DispatchTime.now().uptimeNanoseconds
         let monitor = Unmanaged<KeyboardMonitor>.fromOpaque(userInfo).takeUnretainedValue()
-        monitor.handle(type: type, event: event, startedAt: startedAt)
+        if monitor.handle(type: type, event: event, startedAt: startedAt) { return nil }
         return Unmanaged.passUnretained(event)
     }
 

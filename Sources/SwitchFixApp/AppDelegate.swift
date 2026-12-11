@@ -12,6 +12,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var focusCoordinator: AccessibilityFocusCoordinator?
     private let inputSourceManager = InputSourceManager.shared
     private var observersRegistered = false
+    private let layoutSwitcher = LayoutSwitcher()
     private var readyLayouts: Set<Layout> = []
     private var previousLayout: Layout = .english
     private var previousInputSourceID = "unknown"
@@ -19,10 +20,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Last layout seen while each app was frontmost, keyed by bundle ID. Covers
     /// manual switches and SwitchFix's own corrections alike.
     private var layoutByApp: [String: Layout] = [:]
-    private var revertGuard = LayoutRevertGuard()
-    /// Set while SwitchFix re-applies a layout the system just reverted, so the
-    /// resulting notification is not taken for a new intent.
-    private var reassertInFlight = false
 
     private struct LauncherSession {
         let previousLayout: Layout
@@ -121,6 +118,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationWillTerminate(_ notification: Notification) {
         focusCoordinator?.stop()
         keyboardMonitor?.stop()
+        SystemGlobeAction.restore()
     }
 
     private func prepareDictionaries(completion: @escaping (Set<Layout>) -> Void) {
@@ -151,6 +149,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         refreshFrontmostContext()
         let monitor = KeyboardMonitor(captureState: state)
         monitor.refreshInputTranslations()
+        monitor.layoutSwitcher = layoutSwitcher
         monitor.onInput = { [weak engine] input in
             engine?.enqueue(input)
         }
@@ -164,9 +163,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             SwitchFixLog.app.error("Monitoring failed to start (event tap creation failed)")
             return
         }
+        takeOverLayoutSwitching(monitor)
         let context = state.snapshot().context
         focusCoordinator?.observeApplication(pid: context.frontmostPID, epoch: context.epoch)
         SwitchFixLog.app.notice("monitoring started pid=\(context.frontmostPID) layout=\(context.layout.rawValue) appAllowed=\(context.appAllowed)")
+    }
+
+    /// SwitchFix switches layouts itself, so the system must not do it as well.
+    /// Without an active event tap the system keeps control and nothing is changed.
+    private func takeOverLayoutSwitching(_ monitor: KeyboardMonitor) {
+        layoutSwitcher.canSwallow = monitor.isActiveTap
+        guard monitor.isActiveTap else {
+            SwitchFixLog.app.error("event tap is listen-only: leaving layout switching to the system")
+            SystemGlobeAction.restore()
+            return
+        }
+        layoutSwitcher.handlesGlobe = SystemGlobeAction.disable()
+        SwitchFixLog.app.notice(
+            "layout switching handled by SwitchFix (globe=\(layoutSwitcher.handlesGlobe), shortcuts=swallowed)"
+        )
     }
 
     private func registerConfigurationObservers() {
@@ -209,7 +224,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         frontmostBundleID = application.bundleIdentifier
         launcherSession = nil
-        revertGuard.reset()
+        layoutSwitcher.reloadShortcuts()
         inputSourceManager.refreshCurrentInputSource()
         keyboardMonitor?.refreshInputTranslations()
         let layout = inputSourceManager.currentLayout()
@@ -271,38 +286,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             "layout changed old=\(oldLayout.rawValue) new=\(newLayout.rawValue) generated=\(expectedGeneratedSelection)"
         )
 
-        let ownReassert = expectedGeneratedSelection && reassertInFlight
-        if ownReassert { reassertInFlight = false }
-        let decision = revertGuard.observe(
-            fromSourceID: oldSourceID,
-            toSourceID: newSourceID,
-            toLayout: newLayout,
-            bundleID: frontmostBundleID,
-            now: DispatchTime.now().uptimeNanoseconds,
-            ownReassert: ownReassert,
-            secureInput: IsSecureEventInputEnabled()
-        )
-        if case .reassert(let intended) = decision {
-            SwitchFixLog.app.notice(
-                "system reverted layout to \(newLayout.rawValue) right after a switch, re-selecting \(intended.rawValue)"
-            )
-            // The revert is not the user's doing: keep the buffered word as is
-            // instead of converting it as handleLayoutChange would.
-            let context = state.replaceContext(
-                frontmostPID: current.frontmostPID,
-                appAllowed: current.appAllowed,
-                layout: newLayout,
-                inputSourceID: newSourceID,
-                secureFocus: current.secureFocus
-            )
-            inputEngine?.handleGeneratedLayoutContext(context)
-            reassertInFlight = true
-            if !inputSourceManager.switchTo(intended) {
-                reassertInFlight = false
-            }
-            updateDetectionConfiguration(allowedLayouts: readyLayouts)
-            return
-        }
         let context = state.replaceContext(
             frontmostPID: current.frontmostPID,
             appAllowed: current.appAllowed,
