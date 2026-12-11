@@ -182,6 +182,7 @@ struct ExcludedAppRow: Identifiable, Hashable {
 class ExclusionsViewModel: ObservableObject {
     @Published var apps: [ExcludedAppRow] = []
     @Published var selection: Set<String> = []
+    @Published var pickerSelection: Set<String> = []
     @Published var runningApps: [ExcludedAppRow] = []
     @Published var showingRunningAppsPicker = false
 
@@ -207,6 +208,7 @@ class ExclusionsViewModel: ObservableObject {
 
     /// Refreshes the list of currently running apps eligible to be added (excludes ones already excluded and SwitchFix itself).
     func refreshRunningApps() {
+        pickerSelection.removeAll()
         let alreadyExcluded = Set(apps.map { $0.id })
         let ownBundleID = Bundle.main.bundleIdentifier
 
@@ -257,7 +259,6 @@ class ExclusionsViewModel: ObservableObject {
 struct RunningAppPickerView: View {
     @ObservedObject var model: ExclusionsViewModel
     @Environment(\.dismiss) private var dismiss
-    @State private var selection: Set<String> = []
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -269,7 +270,7 @@ struct RunningAppPickerView: View {
                     .foregroundColor(.secondary)
                     .frame(width: 360, height: 260, alignment: .center)
             } else {
-                List(model.runningApps, selection: $selection) { app in
+                List(model.runningApps, selection: $model.pickerSelection) { app in
                     HStack(spacing: 6) {
                         if let icon = app.icon {
                             Image(nsImage: icon)
@@ -287,11 +288,11 @@ struct RunningAppPickerView: View {
                 Spacer()
                 Button("Cancel") { dismiss() }
                 Button("Add") {
-                    model.addBundleIDs(selection)
+                    model.addBundleIDs(model.pickerSelection)
                     dismiss()
                 }
                 .keyboardShortcut(.defaultAction)
-                .disabled(selection.isEmpty)
+                .disabled(model.pickerSelection.isEmpty)
             }
         }
         .padding(20)
