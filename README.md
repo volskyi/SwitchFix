@@ -45,6 +45,18 @@ The script builds the app, installs it to `/Applications`, sets it to run at sta
 
 Download a pre-built `.dmg` from the [Releases page](https://github.com/rundax/SwitchFix/releases), open it, and double-click **Install SwitchFix**.
 
+#### Opening the app without notarization
+
+The app is signed with a self-signed certificate and is not notarized (that requires a paid Apple Developer account). macOS Gatekeeper will therefore say it cannot verify the app. To open it anyway, use either:
+
+1. Try to open the app, then go to **System Settings → Privacy & Security**, scroll down and click **Open Anyway**.
+2. Or remove the quarantine flag in Terminal:
+   ```bash
+   xattr -dr com.apple.quarantine /Applications/SwitchFix.app
+   ```
+
+After installing, grant **Accessibility** and **Input Monitoring** in System Settings → Privacy & Security. Permissions are tied to the signing certificate, so you will need to grant them again after updating to a build signed with a different certificate.
+
 ## Development
 
 ### Stable code signing (recommended)
